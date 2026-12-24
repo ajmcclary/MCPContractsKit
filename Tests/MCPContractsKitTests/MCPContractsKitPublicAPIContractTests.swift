@@ -1,6 +1,15 @@
 import XCTest
 import MCPContractsKit
 
+// Fictional read-only catalog, matching the README's requested-name example.
+private enum HarborTool: String, CaseIterable, MCPToolIdentifying {
+	case lookupTides = "lookup_tides"
+}
+
+private enum HarborGroup: String, CaseIterable, Sendable {
+	case readOnly = "read_only"
+}
+
 /// Public-API contract suite. Deliberately imports WITHOUT `@testable`, so any
 /// accidental de-publicizing of the contract surface breaks compilation.
 ///
@@ -91,6 +100,58 @@ final class MCPContractsKitPublicAPIContractTests: XCTestCase {
 			.conversation: [.readFile]
 		])
 		XCTAssertEqual(map.groups(forToolNamed: "read_file"), [.explore, .conversation])
+	}
+
+	func testReadmeRequestedNamesReachTheCallInputAsCanonicalNames() {
+		let aliases: [String: HarborTool] = ["tide_table": .lookupTides]
+		let resolver = MCPToolAliasResolver(aliases: aliases)
+		let groups = MCPToolGroupMap<HarborGroup, HarborTool>(
+			mapping: [.readOnly: [.lookupTides]], aliases: aliases
+		)
+
+		var lines: [String] = []
+		for requested in ["lookup_tides", "tide_table", "tide_forecast"] {
+			guard let tool = resolver.canonicalTool(named: requested) else {
+				lines.append("\(requested): unresolved")
+				continue
+			}
+			let input = harborInput(toolName: tool.rawValue)
+			let isReadOnly = groups.isInGroups(requested, groups: [.readOnly])
+			let decision = harborDecision(input)
+			lines.append("\(requested): \(input.toolName), read-only: \(isReadOnly), \(decision)")
+		}
+
+		XCTAssertEqual(lines, [
+			"lookup_tides: lookup_tides, read-only: true, deny(message: \"Tool disabled\")",
+			"tide_table: lookup_tides, read-only: true, deny(message: \"Tool disabled\")",
+			"tide_forecast: unresolved"
+		])
+	}
+
+	func testCallInputDoesNotResolveAnAliasForTheHost() {
+		// The input carries evidence verbatim, so a host that skips resolution
+		// compares the alias itself against its canonical restricted set.
+		let input = harborInput(toolName: "tide_table")
+		XCTAssertEqual(input.toolName, "tide_table")
+		XCTAssertEqual(input.restrictedTools, ["lookup_tides"])
+		XCTAssertFalse(input.restrictedTools.contains(input.toolName))
+	}
+
+	private func harborInput(toolName: String) -> MCPToolCallAuthorizationInput {
+		MCPToolCallAuthorizationInput(
+			toolName: toolName,
+			restrictedTools: ["lookup_tides"],
+			additionalTools: [],
+			allowsAgentExternalControlTools: false,
+			exploreRoleAllowed: nil,
+			lineage: .externalUnknown,
+			nowEpochSeconds: 0
+		)
+	}
+
+	/// Stands in for an application's own rule; the package supplies none.
+	private func harborDecision(_ input: MCPToolCallAuthorizationInput) -> MCPToolCallAuthorizationDecision {
+		input.restrictedTools.contains(input.toolName) ? .deny(message: "Tool disabled") : .allow
 	}
 
 	func testAuthorizationSentinelStaysExternalUnknown() {

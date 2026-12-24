@@ -108,6 +108,52 @@ let decision = authorize(MCPToolCallAuthorizationInput(
     lineage: .externalUnknown))                       // .allow
 ```
 
+### From requested name to authorization input
+
+The name a client requests, the tool it resolves to, and permission to run that tool are three
+separate things. The host connects them:
+
+1. Resolve the **requested** name. An alias and its canonical name yield the same tool; an unknown
+   name yields `nil`, and the host decides how to answer it.
+2. Pass the **resolved** tool's `rawValue` as `toolName`. The input stores names exactly as given,
+   so an unresolved alias would not match a canonical entry in `restrictedTools`.
+3. Supply the rest of the evidence from host state: tool sets, role flags, verified lineage and
+   the time. Then apply your own rules, and act on the decision in your own code.
+
+Here a fictional read-only tool resolves and belongs to a `read_only` group, yet the host still
+denies it. Neither lookup grants access.
+
+```swift
+import MCPContractsKit
+
+enum HarborTool: String, CaseIterable, MCPToolIdentifying { case lookupTides = "lookup_tides" }
+enum HarborGroup: String, CaseIterable, Sendable { case readOnly = "read_only" }
+
+let aliases: [String: HarborTool] = ["tide_table": .lookupTides]
+let resolver = MCPToolAliasResolver(aliases: aliases)
+let groups = MCPToolGroupMap<HarborGroup, HarborTool>(
+    mapping: [.readOnly: [.lookupTides]], aliases: aliases)
+
+for requested in ["lookup_tides", "tide_table", "tide_forecast"] {
+    guard let tool = resolver.canonicalTool(named: requested) else {
+        print("\(requested): unresolved")
+        continue
+    }
+    let input = MCPToolCallAuthorizationInput(
+        toolName: tool.rawValue, restrictedTools: ["lookup_tides"], additionalTools: [],
+        allowsAgentExternalControlTools: false, exploreRoleAllowed: nil,
+        lineage: .externalUnknown, nowEpochSeconds: 0)   // fixed clock for a repeatable example
+    let isReadOnly = groups.isInGroups(requested, groups: [.readOnly])
+    // Example host rule: restricted tools are denied, whatever group they are in.
+    let decision: MCPToolCallAuthorizationDecision = input.restrictedTools.contains(input.toolName)
+        ? .deny(message: "Tool disabled") : .allow
+    print("\(requested): \(input.toolName), read-only: \(isReadOnly), \(decision)")
+}
+// lookup_tides: lookup_tides, read-only: true, deny(message: "Tool disabled")
+// tide_table: lookup_tides, read-only: true, deny(message: "Tool disabled")
+// tide_forecast: unresolved
+```
+
 ## Requirements
 
 - Swift tools version 6.0, Swift 6 language mode with strict concurrency. Every public type is
